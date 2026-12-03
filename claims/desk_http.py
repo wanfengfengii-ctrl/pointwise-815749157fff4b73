@@ -8,6 +8,13 @@ from claims.submit import claim_item
 from intake.catalog import get_public_item, list_public_items
 from intake.features import get_item_feature
 from intake.register import register_item
+from linked.confirm import confirm_link
+from linked.model import get_linked, link_status
+from linked.open import open_link
+from linked.promised import try_linked_b_delivery
+from linked.schema import migrate_desk
+from linked.ticket import DEFAULT_BOOTH_KEY
+from linked.transport import LinkedTransport
 from returns.closeout import closeout
 from returns.receipts import lookup_return_receipt
 from returns.redeem import redeem_item
@@ -66,6 +73,11 @@ CREATE TABLE IF NOT EXISTS credentials (
     token TEXT PRIMARY KEY,
     claim_id TEXT NOT NULL UNIQUE REFERENCES attempts(claim_id)
 );
+CREATE TABLE IF NOT EXISTS linked_credentials (
+    token TEXT PRIMARY KEY,
+    link_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('a', 'b'))
+);
 CREATE TABLE IF NOT EXISTS shifts (
     shift_id TEXT PRIMARY KEY
 );
@@ -73,10 +85,13 @@ CREATE TABLE IF NOT EXISTS deliveries (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     return_id TEXT NOT NULL UNIQUE,
     item_id TEXT NOT NULL UNIQUE REFERENCES items(item_id),
-    credential TEXT NOT NULL UNIQUE REFERENCES credentials(token),
-    claim_id TEXT NOT NULL REFERENCES attempts(claim_id),
+    credential TEXT NOT NULL UNIQUE,
+    claim_id TEXT NOT NULL,
     shift_id TEXT NOT NULL REFERENCES shifts(shift_id),
-    location TEXT NOT NULL
+    location TEXT NOT NULL,
+    receipt_id TEXT NOT NULL UNIQUE,
+    link_id TEXT,
+    role TEXT
 );
 CREATE INDEX IF NOT EXISTS deliveries_shift ON deliveries(shift_id, sequence);
 '''
@@ -85,6 +100,7 @@ CREATE INDEX IF NOT EXISTS deliveries_shift ON deliveries(shift_id, sequence);
 def initialize_desk(database):
     with connection(database) as db:
         db.executescript(DESK_SCHEMA)
+        migrate_desk(db)
 
 
 def _prepare_hint(db, body):
@@ -117,10 +133,15 @@ def _read(db, parts):
             return lookup_return_receipt(db, identifier)
         if resource == 'shifts':
             return closeout(db, identifier)
+        if resource == 'linked-claims':
+            link = get_linked(db, identifier)
+            if link is None:
+                raise Problem(404, 'unknown_link')
+            return link_status(db, link)
     raise Problem(404, 'unknown_route')
 
 
-def _write(db, parts, body):
+def _write(db, parts, body, transport):
     if parts == ['items']:
         return register_item(db, body.get('description'), body.get('location'), body.get('features'))
     if parts == ['paths']:
@@ -129,8 +150,18 @@ def _write(db, parts, body):
         return claim_item(db, body.get('claim_id'), body.get('item_id'), body.get('answers'))
     if parts == ['returns']:
         return redeem_item(db, body.get('return_id'), body.get('item_id'),
-                           body.get('credential'), body.get('shift_id'))
+                           body.get('credential'), body.get('shift_id'), transport)
+    if parts == ['linked-claims']:
+        return open_link(db, body.get('link_id'), body.get('item_ids'), body.get('booth_shift_id'),
+                         body.get('a'), body.get('b'), _booth_key())
+    if len(parts) == 3 and parts[0] == 'linked-claims' and parts[2] == 'confirm':
+        return confirm_link(db, parts[1], body.get('return_id'), transport)
     raise Problem(404, 'unknown_route')
+
+
+def _booth_key():
+    import os
+    return os.environ.get('FESTIVAL_BOOTH_KEY') or DEFAULT_BOOTH_KEY
 
 
 def make_desk_handler(database, transport):
@@ -149,12 +180,12 @@ def make_desk_handler(database, transport):
                 if parts == ['display-checks']:
                     return refresh_display(db, transport, body.get('hint_id'))
                 with transaction(db, write=True):
-                    return _write(db, parts, body)
+                    return _write(db, parts, body, transport)
 
     return DeskHandler
 
 
-def serve_desk(database, transport, port=0):
+def serve_desk(database, transport, port=0, *, screen_client=None, booth_port=None):
     initialize_desk(database)
     return listen(make_desk_handler(database, transport), port)
 
@@ -164,11 +195,15 @@ def main():
     parser.add_argument('--db', required=True)
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--screen-port', type=int, default=8766)
+    parser.add_argument('--booth-port', type=int)
     args = parser.parse_args()
     key = os.environ.get('FESTIVAL_SCREEN_KEY')
     if not key:
         parser.error('set FESTIVAL_SCREEN_KEY')
-    with serve_desk(args.db, JsonClient(args.screen_port, key), args.port) as server:
+    desk_transport = JsonClient(args.screen_port, key)
+    if args.booth_port is not None:
+        desk_transport = LinkedTransport(desk_transport, JsonClient(args.booth_port))
+    with serve_desk(args.db, desk_transport, args.port) as server:
         server.serve_forever()
 
 

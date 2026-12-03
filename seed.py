@@ -82,12 +82,11 @@ def install_samples(directory):
 
 
 def demo(directory):
-    refs = install_samples(directory)
-    key = token_hex(24)
-    with running(serve_screen(directory / 'screen.sqlite3', key)) as screen_port:
-        screen = JsonClient(screen_port, key)
-        with running(serve_desk(directory / 'desk.sqlite3', screen)) as desk_port:
+    from linked_fixture import sample_service
+    with sample_service(directory) as (server, refs, booth, screen):
+        with running(server) as desk_port:
             desk = JsonClient(desk_port)
+            booth_client = JsonClient(int(booth.origin.rsplit(':', 1)[1]))
             items = desk.request('GET', '/items')['items']
             item_id = refs['items']['star']
             shown = desk.request('POST', '/displays', {'hint_id': refs['hint_id']})
@@ -107,7 +106,59 @@ def demo(directory):
             assert returned['status'] == 'delivered' and returned['replayed'] is False
             assert report['deliveries'] == [{'claim': grant, 'receipt': returned['receipt']}]
             assert [row['item_id'] for row in report['still_held']] == [refs['items']['moon']]
-            print(json.dumps({'catalog': items, 'screen': screen_view, 'closeout': report}, ensure_ascii=False))
+            linked = _demo_linked_run(directory / 'linked-demo')
+            print(json.dumps({'catalog': items, 'screen': screen_view, 'closeout': report,
+                              'linked': linked}, ensure_ascii=False))
+
+
+def _demo_linked_run(directory):
+    """A second, independent pair of databases so the ordinary demo keeps its items."""
+    from linked_fixture import sample_service
+    with sample_service(directory) as (server, refs, booth, _):
+        with running(server) as desk_port:
+            desk = JsonClient(desk_port)
+            booth_client = JsonClient(int(booth.origin.rsplit(':', 1)[1]))
+            return _demo_linked(desk, booth_client, refs)
+
+
+def _demo_linked(desk, booth_client, refs):
+    star = refs['items']['star']
+    moon = refs['items']['moon']
+    answers = {star: {'A': 'Star', 'B': '红绳', 'C': 'M-7'}, moon: {'A': 'Moon'}}
+    opened = desk.request('POST', '/linked-claims', {
+        'link_id': 'demo-link', 'item_ids': [star, moon], 'booth_shift_id': 'next',
+        'a': {'claim_id': 'demo-a', 'answers_by_item': answers},
+        'b': {'claim_id': 'demo-b', 'answers_by_item': answers},
+    })
+    assert opened['status'] == 'granted' and opened['policy'] == 'named'
+    installed = booth_client.request('POST', '/booth-tickets', {'a_ticket': opened['a_ticket']})
+    a_ret = booth_client.request('POST', '/booth-returns', {
+        'a_ticket_id': installed['a_ticket_id'], 'return_id': 'demo-a-return', 'item_id': star})
+    before = _post_status(desk, '/returns', {'return_id': 'demo-b-early', 'item_id': moon,
+                                             'credential': opened['b_credential'],
+                                             'shift_id': 'quiet'})
+    confirmed = desk.request('POST', '/linked-claims/demo-link/confirm',
+                             {'return_id': 'demo-a-return'})
+    b_ret = desk.request('POST', '/returns', {
+        'return_id': 'demo-b-return', 'item_id': moon, 'credential': opened['b_credential'],
+        'shift_id': 'quiet'})
+    report = desk.request('GET', '/shifts/quiet')
+    assert before == ({'status': 'pending'}, 202)
+    assert a_ret['replayed'] is False and confirmed['status'] == 'confirmed'
+    assert b_ret['status'] == 'delivered'
+    assert [(row['role'], row['claim']['item_id']) for row in report['deliveries']] == [
+        ('b', moon)]
+    return {'policy': opened['policy'], 'b_by_a': opened['b_by_a'],
+            'a_item': star, 'b_item': moon, 'b_before_confirm': before,
+            'shift_next_a': desk.request('GET', '/shifts/next')['deliveries'],
+            'shift_quiet_b': report['deliveries']}
+
+
+def _post_status(desk, path, body):
+    from linked_fixture import exchange
+    port = int(desk.origin.rsplit(':', 1)[1])
+    status, result = exchange(port, 'POST', path, body)
+    return result, status
 
 
 def main():

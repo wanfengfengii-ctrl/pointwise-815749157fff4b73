@@ -1,3 +1,5 @@
+import json
+
 from service_io import Problem
 
 
@@ -15,13 +17,15 @@ def get_delivery(db, return_id):
     return dict(row) if row else None
 
 
-def record_delivery(db, return_id, item_id, credential, claim_id, shift_id, location):
+def record_delivery(db, return_id, item_id, credential, claim_id, shift_id, location, *,
+                    link_id=None, role=None, receipt_id=None):
     if db.execute('SELECT 1 FROM deliveries WHERE item_id = ?', (item_id,)).fetchone():
         raise Problem(409, 'item_already_delivered')
     db.execute(
-        'INSERT INTO deliveries(return_id, item_id, credential, claim_id, shift_id, location) '
-        'VALUES (?, ?, ?, ?, ?, ?)',
-        (return_id, item_id, credential, claim_id, shift_id, location),
+        'INSERT INTO deliveries(return_id, item_id, credential, claim_id, shift_id, location, '
+        'link_id, role, receipt_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        (return_id, item_id, credential, claim_id, shift_id, location, link_id, role,
+         receipt_id or ('return:' + return_id)),
     )
     return get_delivery(db, return_id)
 

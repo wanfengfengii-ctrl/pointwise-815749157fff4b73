@@ -20,6 +20,14 @@ class LinkUnavailable(Exception):
     pass
 
 
+class Accepted(Exception):
+    """A successful request whose work is still pending (HTTP 202)."""
+
+    def __init__(self, payload):
+        super().__init__(payload.get('status', 'pending'))
+        self.payload = payload
+
+
 def require_text(value, code):
     if not isinstance(value, str) or not value.strip() or '\x00' in value:
         raise Problem(400, code)
@@ -94,6 +102,8 @@ class JsonHandler(BaseHTTPRequestHandler):
             status, payload = 400, {'error': 'invalid_path'}
         except Problem as error:
             status, payload = error.status, {'error': error.code}
+        except Accepted as accepted:
+            status, payload = 202, accepted.payload
         data = json_bytes(payload)
         try:
             self.send_response(status)
@@ -128,6 +138,20 @@ class JsonClient:
         if key is not None:
             self.headers['X-Festival-Key'] = key
         self.opener = build_opener(ProxyHandler({}))
+
+    def request_raw(self, method, path, body=None):
+        request = Request(self.origin + path, method=method, headers=self.headers,
+                          data=json_bytes(body) if body is not None else None)
+        try:
+            with self.opener.open(request, timeout=3) as response:
+                return response.status, json.load(response)
+        except HTTPError as error:
+            with error:
+                if 400 <= error.code < 500:
+                    raise Problem(error.code, json.load(error)['error']) from error
+                raise LinkUnavailable('upstream HTTP failure') from error
+        except (URLError, OSError, HTTPException, ValueError) as error:
+            raise LinkUnavailable('unable to read upstream response') from error
 
     def request(self, method, path, body=None):
         request = Request(self.origin + path, method=method, headers=self.headers,

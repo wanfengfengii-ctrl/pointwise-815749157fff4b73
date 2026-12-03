@@ -11,16 +11,17 @@ python3 -B check_project.py
 python3 -B seed.py --demo
 ```
 
-回归入口由运行环境提供，发现并执行 `tests` 中的完整 unittest 套件。演示在独立临时目录启动两个真实环回 HTTP 服务，完成登记样例、提示实显、独立路径核领、实物交付和交班查询。
+回归入口由运行环境提供，发现并执行 `tests` 中的完整 unittest 套件。演示在独立临时目录启动真实环回 HTTP 服务（公告屏、临时台、值班台），完成登记样例、提示实显、独立路径核领、实物交付、交班查询，以及联领开单、甲临时台实交、核回与乙领物。
 
-运行 `python3 -B seed.py` 将样例安装到项目的 `work-data/`。可用 `--data-dir` 选择项目内的其他目录。两个库各自记录安装完成，重跑保留使用中的登记、路径、画面及原回执。分别在两个终端启动服务，两边设置同一个非空 `FESTIVAL_SCREEN_KEY` 环境变量：
+运行 `python3 -B seed.py` 将样例安装到项目的 `work-data/`。可用 `--data-dir` 选择项目内的其他目录。两个库各自记录安装完成，重跑保留使用中的登记、路径、画面及原回执。分别在两个终端启动服务，两边设置同一个非空 `FESTIVAL_SCREEN_KEY` 环境变量；另开一个终端启动临时台，三端可共用一个非空 `FESTIVAL_BOOTH_KEY`：
 
 ```text
 python3 -B -m board.screen_http --db work-data/screen.sqlite3 --port 8766
-python3 -B -m claims.desk_http --db work-data/desk.sqlite3 --port 8765 --screen-port 8766
+python3 -B -m booth.http --db work-data/booth.sqlite3 --port 8767
+python3 -B -m claims.desk_http --db work-data/desk.sqlite3 --port 8765 --screen-port 8766 --booth-port 8767
 ```
 
-两端只绑定 `127.0.0.1`。台内入口供本机值班流程调用。公告屏的写入入口供值班台投递，显示读取入口供现场画面和回执查询。
+三端只绑定 `127.0.0.1`。台内入口供本机值班流程调用。公告屏的写入入口供值班台投递，显示读取入口供现场画面和回执查询。值班台只在配置了 `--booth-port` 时查询临时台原执。
 
 ## 值班台 JSON 接口
 
@@ -41,6 +42,8 @@ POST 请求体为 JSON 对象，GET 路径中的标识按 URL 路径段编码。
 | `POST /returns` | `return_id`、`item_id`、`credential`、`shift_id`。成功结果含 `receipt`。`replayed` 为 `false` 时对应首次实交，为 `true` 时是同一次实交的原执。 |
 | `GET /returns/{return_id}` | 查询原实交回执。 |
 | `GET /shifts/{shift_id}` | 返回该班实交的原核领及原执，以及查账时全台的 `still_held`。样例班次为 `front`、`next`、`quiet`。 |
+| `POST /linked-claims`、`GET /linked-claims/{link_id}` | 联领的开单与只读查询，见 `LINKED_CLAIMS.md`。 |
+| `POST /linked-claims/{link_id}/confirm` | 核回甲在临时台的实交原执；临时台不可达或原执未取得时返回 202 `pending`。 |
 
 ## 公告屏和取证
 

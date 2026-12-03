@@ -1,10 +1,12 @@
+from linked.model import ordinary_delivery_conflict
+from linked.promised import try_linked_b_delivery
 from returns.checks import check_credential
 from returns.ledger import get_delivery, get_shift, record_delivery
 from returns.receipts import make_return_receipt
 from service_io import Problem, require_text
 
 
-def redeem_item(db, return_id, item_id, credential, shift_id):
+def redeem_item(db, return_id, item_id, credential, shift_id, transport=None):
     return_id = require_text(return_id, 'invalid_return_id')
     item_id = require_text(item_id, 'invalid_item_id')
     credential = require_text(credential, 'invalid_credential')
@@ -17,6 +19,11 @@ def redeem_item(db, return_id, item_id, credential, shift_id):
         return {'status': 'delivered', 'replayed': True, 'receipt': make_return_receipt(existing)}
     if get_shift(db, shift_id) is None:
         raise Problem(404, 'unknown_shift')
+    linked = try_linked_b_delivery(db, return_id, item_id, credential, shift_id)
+    if linked is not None:
+        return linked
+    if ordinary_delivery_conflict(db, item_id):
+        raise Problem(409, 'item_reserved_by_link')
     claim_id, location = check_credential(db, item_id, credential)
     delivery = record_delivery(db, return_id, item_id, credential, claim_id, shift_id, location)
     return {'status': 'delivered', 'replayed': False, 'receipt': make_return_receipt(delivery)}
